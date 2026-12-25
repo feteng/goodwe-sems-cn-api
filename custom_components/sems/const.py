@@ -31,6 +31,14 @@ DEFAULT_SCAN_INTERVAL = 60  # seconds
 MIN_SCAN_INTERVAL = 60
 MAX_SCAN_INTERVAL = 3600
 
+# Number of recent days of per-day station statistics to expose as sensors.
+# The SEMS+ `dimension: "day"` statistics endpoint accepts at most 31 days
+# per request, so the option is capped there.
+CONF_HISTORY_DAYS = "history_days"
+DEFAULT_HISTORY_DAYS = 5
+MIN_HISTORY_DAYS = 1
+MAX_HISTORY_DAYS = 31
+
 
 def scan_interval_seconds(data: Mapping[str, Any], options: Mapping[str, Any]) -> int:
     """Return the configured update interval, limited to the supported range.
@@ -44,6 +52,16 @@ def scan_interval_seconds(data: Mapping[str, Any], options: Mapping[str, Any]) -
     except TypeError, ValueError:
         return DEFAULT_SCAN_INTERVAL
     return min(max(seconds, MIN_SCAN_INTERVAL), MAX_SCAN_INTERVAL)
+
+
+def history_days(data: Mapping[str, Any], options: Mapping[str, Any]) -> int:
+    """Return the configured daily-history length, limited to the API range."""
+    raw = options.get(CONF_HISTORY_DAYS, data.get(CONF_HISTORY_DAYS))
+    try:
+        days = int(raw)
+    except TypeError, ValueError:
+        return DEFAULT_HISTORY_DAYS
+    return min(max(days, MIN_HISTORY_DAYS), MAX_HISTORY_DAYS)
 
 
 def account_key(username: str) -> str:

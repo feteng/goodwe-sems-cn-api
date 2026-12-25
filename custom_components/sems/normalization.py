@@ -13,6 +13,7 @@ from .models import (
     BatteryCabinet,
     BatteryFunction,
     BatteryRecord,
+    DailyHistory,
     EvChargerRecord,
     HomeKitRecord,
     InverterRecord,
@@ -268,6 +269,7 @@ def normalize_station_data(
         homekit=homekit,
         currency=currency,
         ev_chargers=normalized_ev_chargers,
+        daily_history=DailyHistory.from_payload(data_result.get("daily_history")),
         unavailable_inverter_sources=unavailable_inverters,
         unavailable_homekit_sources=unavailable_homekit,
     )

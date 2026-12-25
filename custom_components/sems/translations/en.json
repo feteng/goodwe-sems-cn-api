@@ -138,11 +138,12 @@
     "options": {
         "step": {
             "init": {
-                "title": "Update interval",
-                "description": "The {station_count} station(s) of this account share one SEMS session and all use this interval. Each update makes several requests per station, so choose a longer interval for accounts with many stations. Minimum: {min_interval} seconds.",
-                "data": {
-                    "scan_interval": "Update Interval (seconds)"
-                }
+      "title": "Update interval and history",
+      "description": "The {station_count} station(s) of this account share one SEMS session and all use this interval. Each update makes several requests per station, so choose a longer interval for accounts with many stations. Minimum: {min_interval} seconds. Daily history sensors expose the last N days of per-day energy statistics (maximum {max_history_days} days, including today).",
+      "data": {
+        "scan_interval": "Update Interval (seconds)",
+        "history_days": "Daily History (days, including today)"
+      }
             }
         }
     }

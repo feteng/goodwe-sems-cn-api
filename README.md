@@ -41,6 +41,43 @@ copy `custom_components/sems` into your HA config. Restart HA, then add
 `GoodWe SEMS API (CN/Global)` and choose the region matching your account.
 Requires Home Assistant 2026.11+ / Python 3.14.
 
+## Daily history (1-31 days)
+
+Upstream already calls `POST /sems-plant/api/stations/statistics` with
+`dimension: "day"` for the current month, but discards the `date` field of each
+`statisticsList` point and only keeps today's aggregate. This fork keeps the
+dates and exposes the recent N days as sensors.
+
+**Configure:** `Settings` > `Devices & services` > your SEMS entry > `Configure`
+> **Daily History (days, including today)**. Default `5`, range `1-31` (the
+SEMS+ day dimension accepts at most 31 days per request). The option is stored
+per account, so all stations of one account share it, and a refresh is
+requested immediately after changing it.
+
+**Entities:** one sensor per statistics item the station actually reports,
+named `SEMS <name> (Daily History)` (PV Generation, Consumption, Grid Export,
+Grid Import, Self-consumed PV, Battery Charge, Battery Discharge). The state is
+the most recent non-missing day value in kWh; the date-to-value detail is in
+`extra_state_attributes`:
+
+| Attribute | Content |
+|---|---|
+| `days`, `dates` | Requested day count and the ordered ISO dates |
+| `daily` | `{ "YYYY-MM-DD": value_in_kWh_or_null }` |
+| `sum`, `average` | Sum / mean of the available days |
+| `item`, `unit` | SEMS statistics item name and unit |
+
+Use the attributes with template sensors, automations or chart cards. Nothing
+is written into Home Assistant's recorder / long-term statistics.
+
+**Behaviour:** ranges are split at year boundaries (SEMS+ returns zeroes for a
+range spanning two calendar years) and cached for 15 minutes. A failed or
+unsupported statistics endpoint backs off for 5 minutes and is entirely
+optional: if the CN gateway does not implement it, no history sensors appear
+and all other station data keeps working. Debug with
+`custom_components.sems: debug` and look for
+`getWebStationDailyHistory` lines.
+
 ![GitHub Repo stars](https://img.shields.io/github/stars/TimSoethout/goodwe-sems-home-assistant)
 [![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/TimSoethout/goodwe-sems-home-assistant/total)](https://tooomm.github.io/github-release-stats/?username=TimSoethout&repository=goodwe-sems-home-assistant)
 [![GitHub Downloads (all assets, latest release)](https://img.shields.io/github/downloads/TimSoethout/goodwe-sems-home-assistant/latest/total)](https://tooomm.github.io/github-release-stats/?username=TimSoethout&repository=goodwe-sems-home-assistant)

@@ -73,6 +73,18 @@ _COUNTER_SENSOR_FIELDS = {
     "Totals_buy",
     "Totals_sell",
 }
+# SEMS+ statistics items exposed as dated daily-history sensors. Only items
+# the station actually reports are created.
+_DAILY_HISTORY_ITEMS = (
+    ("proSystemTotalStats", "PV Generation"),
+    ("proConsumStats", "Consumption"),
+    ("proGridStats", "Grid Export"),
+    ("proPurchaseStats", "Grid Import"),
+    ("proSelfConsumStats", "Self-consumed PV"),
+    ("proCharStats", "Battery Charge"),
+    ("proDischarStats", "Battery Discharge"),
+)
+
 _TELEMETRY_SENSOR_FIELDS = {
     "pac",
     "hour_total",
@@ -242,6 +254,25 @@ def sems_homekit_sensor_description(
         *args,
         entity_cls=SemsHomekitSensor,
         **kwargs,
+    )
+
+
+def sems_daily_history_sensor_description(
+    device_info: DeviceInfo,
+    unique_id: str,
+    item: str,
+    name: str,
+) -> SemsSensorDescription:
+    """Build a dated daily-history sensor description."""
+    return sems_sensor_description(
+        device_info,
+        unique_id,
+        [f"History_{item}"],
+        f"SEMS {name} (Daily History)",
+        SensorDeviceClass.ENERGY,
+        UnitOfEnergy.KILO_WATT_HOUR,
+        SensorStateClass.MEASUREMENT,
+        entity_cls=SemsDailyHistorySensor,
     )
 
 
@@ -997,7 +1028,28 @@ def sensor_options_for_data(  # noqa: C901
                         custom_value_handler=_percentage_handler,
                     ),
                 ]
+
+    sensors += _daily_history_sensor_options(data, station_id)
     return sensors
+
+
+def _daily_history_sensor_options(
+    data: SemsData | StationSnapshot,
+    station_id: str | None = None,
+) -> list[SemsSensorDescription]:
+    """Build dated daily-history sensor definitions for reported items."""
+    history = data.daily_history
+    if history is None:
+        return []
+    history_id = station_id or HOMEKIT_NO_SERIAL
+    device_info = device_info_for_homekit(station_id)
+    return [
+        sems_daily_history_sensor_description(
+            device_info, f"{history_id}-history-{item}", item, name
+        )
+        for item, name in _DAILY_HISTORY_ITEMS
+        if item in history.series
+    ]
 
 
 async def async_setup_entry(
@@ -1168,6 +1220,44 @@ class SemsSensor(CoordinatorEntity[SemsCoordinator], SensorEntity):
             return self._data_type_converter(value)
         except TypeError, ValueError:
             return value
+
+
+class SemsDailyHistorySensor(SemsSensor):
+    """Sensor exposing one dated daily-history series and its per-day detail."""
+
+    def __init__(
+        self,
+        coordinator: SemsCoordinator,
+        description: SemsSensorDescription,
+    ) -> None:
+        """Initialize a daily-history sensor."""
+        self._history_item = str(description.value_path[-1]).removeprefix("History_")
+        super().__init__(coordinator, description)
+
+    @property
+    def available(self) -> bool:
+        """Return whether the daily-history source is present."""
+        return super().available and self.coordinator.data.daily_history is not None
+
+    def _get_native_value_from_coordinator(self) -> Any:
+        history = self.coordinator.data.daily_history
+        return history.latest(self._history_item) if history is not None else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        """Return the dated series, sum and average as state attributes."""
+        history = self.coordinator.data.daily_history
+        if history is None:
+            return None
+        return {
+            "days": history.days,
+            "dates": list(history.dates),
+            "daily": history.daily(self._history_item),
+            "sum": history.total(self._history_item),
+            "average": history.average(self._history_item),
+            "item": self._history_item,
+            "unit": history.unit,
+        }
 
 
 class SemsInverterSensor(SemsSensor):

@@ -20,8 +20,10 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 
 from .const import (
     CONF_STATION_ID,
+    DEFAULT_HISTORY_DAYS,
     DOMAIN,
     GOODWE_SPELLING,
+    history_days,
     parse_float,
     redact_for_log,
     redact_value,
@@ -152,6 +154,12 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
             return None
         # Prefer the serial that carries the lifetime import counter.
         return max(earlier, key=lambda sn: earlier[sn])
+
+    def _history_days(self) -> int:
+        """Return the configured number of daily-history days for this account."""
+        if self.config_entry is None:
+            return DEFAULT_HISTORY_DAYS
+        return history_days(self.config_entry.data, self.config_entry.options)
 
     def _last_month_energy_requested(self) -> bool:
         """Return whether an enabled sensor needs the previous month's energy.
@@ -361,6 +369,7 @@ class SemsDataUpdateCoordinator(DataUpdateCoordinator[SemsData]):
                     self.sems_api.getData,
                     self.station_id,
                     include_last_month=self._last_month_energy_requested(),
+                    history_days=self._history_days(),
                 )
             )
             if isinstance(data_result, SemsData):

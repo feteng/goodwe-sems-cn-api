@@ -33,6 +33,7 @@ from .api.transport import (
 )
 from .api.web_adapter import normalize_battery_rack
 from .const import (
+    DEFAULT_HISTORY_DAYS,
     GOODWE_SPELLING,
     homekit_station_serial,
     parse_float,
@@ -42,6 +43,7 @@ from .const import (
 )
 from .models import (
     BatteryCabinet,
+    DailyHistory,
     EvChargerRecord,
     HomeKitRecord,
     InverterRecord,
@@ -561,6 +563,11 @@ _WEB_STATISTICS_ITEMS = [
 ]
 _WEB_STATISTICS_REFRESH_SECONDS = 300
 _WEB_HISTORIC_STATISTICS_REFRESH_SECONDS = 86_400
+# Dated daily history is fetched from the same endpoint as the chart
+# statistics, but keeps the `date` of every statisticsList point. Historical
+# days do not change, so a longer TTL keeps the extra request budget low.
+_WEB_DAILY_HISTORY_REFRESH_SECONDS = 900
+_WEB_DAILY_HISTORY_MAX_DAYS = 31
 _WEB_STATISTICS_EARLIEST_YEAR = 2015
 _WEB_RELATED_DEVICES_REFRESH_SECONDS = 3_600
 _WEB_DEVICE_LIST_CACHE_SECONDS = 3_600
@@ -1550,6 +1557,7 @@ class SemsApi:
         renewToken: bool = False,
         maxTokenRetries: int = 2,
         include_last_month: bool = False,
+        history_days: int = DEFAULT_HISTORY_DAYS,
     ) -> SemsData:
         """Get the latest typed station data from the SEMS+ Web API."""
         data, _legacy_payload = self._build_web_station_refresh(
@@ -1557,6 +1565,7 @@ class SemsApi:
             renewToken,
             maxTokenRetries,
             include_last_month=include_last_month,
+            history_days=history_days,
         )
         return data
 
@@ -1674,6 +1683,143 @@ class SemsApi:
         )
         self._set_web_cache_entry(cache_key, (time.monotonic(), parsed))
         return parsed
+
+    @staticmethod
+    def _daily_history_ranges(
+        now: datetime, days: int
+    ) -> list[tuple[datetime, datetime]]:
+        """Split a recent-day window into one range per calendar year.
+
+        SEMS+ returns zeroes when a statistics range spans two calendar years,
+        so a window around New Year has to be requested in two calls.
+        """
+        start = (now - timedelta(days=days - 1)).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        )
+        end = now.replace(hour=23, minute=59, second=59, microsecond=0)
+        ranges: list[tuple[datetime, datetime]] = []
+        cursor = start
+        while cursor <= end:
+            year_end = min(
+                cursor.replace(month=12, day=31, hour=23, minute=59, second=59), end
+            )
+            ranges.append((cursor, year_end))
+            cursor = year_end + timedelta(seconds=1)
+        return ranges
+
+    def _get_web_daily_history_range(  # noqa: C901
+        self, power_station_id: str, start: datetime, end: datetime
+    ) -> dict[str, dict[str, float]] | None:
+        """Fetch dated per-day statistics for one calendar-year range."""
+        cache_key = f"daily_history:{power_station_id}:{start.date()}:{end.date()}"
+        cached = self._get_web_cache_entry(cache_key)
+        cached_daily: dict[str, dict[str, float]] | None = (
+            cached[1] if cached and isinstance(cached[1], dict) else None
+        )
+        if (
+            cached_daily is not None
+            and time.monotonic() - cached[0] < _WEB_DAILY_HISTORY_REFRESH_SECONDS
+        ):
+            return cached_daily
+        if self._recently_failed(cache_key):
+            return cached_daily
+
+        try:
+            response = self._make_api_call(
+                _WEB_STATION_STATISTICS_ENDPOINT.url_part,
+                data=json.dumps(
+                    {
+                        "stationId": power_station_id,
+                        "isReport": False,
+                        "items": _WEB_STATISTICS_ITEMS,
+                        "dimension": "day",
+                        "startTime": start.strftime("%Y-%m-%d %H:%M:%S"),
+                        "endTime": end.strftime("%Y-%m-%d %H:%M:%S"),
+                    }
+                ),
+                operation_name="getWebStationDailyHistory API call",
+                is_web=True,
+                token_type=_WEB_STATION_STATISTICS_ENDPOINT.token_type,
+            )
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
+            _LOGGER.debug(
+                "SEMS - daily history unavailable (%s) for %s..%s",
+                type(err).__name__,
+                start.date(),
+                end.date(),
+            )
+            self._remember_failure(cache_key)
+            return cached_daily
+        if not isinstance(response, dict):
+            self._remember_failure(cache_key)
+            return cached_daily
+
+        daily: dict[str, dict[str, float]] = {}
+        for item_data in response.get("dataList", []):
+            if not isinstance(item_data, dict):
+                continue
+            item = item_data.get("item")
+            if not isinstance(item, str):
+                continue
+            for statistic in item_data.get("statisticsList", []):
+                if not isinstance(statistic, dict):
+                    continue
+                date = statistic.get("date")
+                if not isinstance(date, str) or len(date) < 10:
+                    continue
+                value = parse_float(statistic.get("val"))
+                if value is None:
+                    continue
+                daily.setdefault(date[:10], {})[item] = value
+        _LOGGER.debug(
+            "SEMS - getWebStationDailyHistory: requested=%s..%s days=%s items=%s",
+            start.date(),
+            end.date(),
+            len(daily),
+            sum(len(items) for items in daily.values()),
+        )
+        self._set_web_cache_entry(cache_key, (time.monotonic(), daily))
+        return daily
+
+    def getDailyHistory(
+        self, power_station_id: str, days: int = DEFAULT_HISTORY_DAYS
+    ) -> DailyHistory | None:
+        """Return dated daily energy statistics for the last `days` days.
+
+        Optional endpoint: a gateway without the SEMS+ statistics API simply
+        yields no history sensors and leaves the rest of the station intact.
+        """
+        try:
+            days = min(max(int(days), 1), _WEB_DAILY_HISTORY_MAX_DAYS)
+        except TypeError, ValueError:
+            days = DEFAULT_HISTORY_DAYS
+        now = dt_util.now()
+        dates = tuple(
+            (now - timedelta(days=offset)).date().isoformat()
+            for offset in range(days - 1, -1, -1)
+        )
+        merged: dict[str, dict[str, float]] = {}
+        for start, end in self._daily_history_ranges(now, days):
+            part = self._get_web_daily_history_range(power_station_id, start, end)
+            if part:
+                for day, items in part.items():
+                    merged.setdefault(day, {}).update(items)
+        series: dict[str, tuple[float | None, ...]] = {}
+        for item in _WEB_STATISTICS_ITEMS:
+            values = tuple(merged.get(day, {}).get(item) for day in dates)
+            if any(value is not None for value in values):
+                series[item] = values
+        if not series:
+            _LOGGER.debug(
+                "SEMS - no daily history available for station (days=%s)", days
+            )
+            return None
+        return DailyHistory(days=days, dates=dates, series=series)
 
     def _get_web_cache_entry(self, key: str) -> tuple[float, Any] | None:
         """Read one response-cache entry safely across executor threads."""
@@ -2386,6 +2532,7 @@ class SemsApi:
         renewToken: bool = False,
         maxTokenRetries: int = 2,
         include_last_month: bool = False,
+        history_days: int = DEFAULT_HISTORY_DAYS,
     ) -> tuple[SemsData, dict[str, Any]]:
         """Build typed station data and the legacy compatibility envelope."""
         self._prune_web_cache()
@@ -2558,6 +2705,20 @@ class SemsApi:
             for serial_number, charger in ev_chargers.items()
             if isinstance(serial_number, str) and isinstance(charger, dict)
         }
+        try:
+            daily_history = self.getDailyHistory(powerStationId, history_days)
+        except (
+            OutOfRetries,
+            SemsConnectionError,
+            SemsPermissionError,
+            SemsRateLimitedError,
+        ) as err:
+            _LOGGER.debug(
+                "SEMS - station daily history unavailable (%s)", type(err).__name__
+            )
+            daily_history = None
+        if daily_history is not None:
+            result["daily_history"] = daily_history.as_dict()
         data = SemsData(
             inverters=typed_inverters,
             battery_cabinets=tuple(battery_cabinets),
@@ -2565,6 +2726,7 @@ class SemsApi:
             homekit=homekit,
             currency=currency,
             ev_chargers=normalized_ev_chargers or None,
+            daily_history=daily_history,
             unavailable_inverter_sources={
                 serial_number: set(sources)
                 for serial_number, sources in unavailable_inverter_sources.items()

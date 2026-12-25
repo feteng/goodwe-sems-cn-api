@@ -18,16 +18,20 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
+    CONF_HISTORY_DAYS,
     CONF_REGION,
     CONF_STATION_ID,
     DEFAULT_REGION,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
+    MAX_HISTORY_DAYS,
     MAX_SCAN_INTERVAL,
+    MIN_HISTORY_DAYS,
     MIN_SCAN_INTERVAL,
     REGION_CN,
     REGION_GLOBAL,
     account_key,
+    history_days,
     redact_for_log,
     redact_value,
     scan_interval_seconds,
@@ -39,6 +43,9 @@ _LOGGER = logging.getLogger(__name__)
 
 SCAN_INTERVAL_VALIDATOR = probatio.All(
     probatio.Coerce(int), probatio.Range(min=MIN_SCAN_INTERVAL, max=MAX_SCAN_INTERVAL)
+)
+HISTORY_DAYS_VALIDATOR = probatio.All(
+    probatio.Coerce(int), probatio.Range(min=MIN_HISTORY_DAYS, max=MAX_HISTORY_DAYS)
 )
 STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
@@ -435,16 +442,28 @@ class SemsOptionsFlow(config_entries.OptionsFlow):
 
         if user_input is not None:
             scan_interval = user_input[CONF_SCAN_INTERVAL]
+            configured_days = user_input[CONF_HISTORY_DAYS]
             update_interval = timedelta(seconds=scan_interval)
             for station in stations:
                 self.hass.config_entries.async_update_entry(
                     station,
-                    options={**station.options, CONF_SCAN_INTERVAL: scan_interval},
+                    options={
+                        **station.options,
+                        CONF_SCAN_INTERVAL: scan_interval,
+                        CONF_HISTORY_DAYS: configured_days,
+                    },
                 )
                 if station.state is ConfigEntryState.LOADED:
                     station.runtime_data.coordinator.update_interval = update_interval
+                    # The history length is read from the options on every poll,
+                    # so a refresh is enough to pick up the new value.
+                    await station.runtime_data.coordinator.async_request_refresh()
             return self.async_create_entry(
-                data={**entry.options, CONF_SCAN_INTERVAL: scan_interval}
+                data={
+                    **entry.options,
+                    CONF_SCAN_INTERVAL: scan_interval,
+                    CONF_HISTORY_DAYS: configured_days,
+                }
             )
 
         return self.async_show_form(
@@ -455,10 +474,15 @@ class SemsOptionsFlow(config_entries.OptionsFlow):
                         CONF_SCAN_INTERVAL,
                         default=scan_interval_seconds(entry.data, entry.options),
                     ): SCAN_INTERVAL_VALIDATOR,
+                    probatio.Required(
+                        CONF_HISTORY_DAYS,
+                        default=history_days(entry.data, entry.options),
+                    ): HISTORY_DAYS_VALIDATOR,
                 }
             ),
             description_placeholders={
                 "station_count": str(max(len(stations), 1)),
                 "min_interval": str(MIN_SCAN_INTERVAL),
+                "max_history_days": str(MAX_HISTORY_DAYS),
             },
         )

@@ -210,6 +210,91 @@ class EvChargerRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class DailyHistory:
+    """Per-day station energy statistics for a recent N-day window."""
+
+    days: int
+    dates: tuple[str, ...]
+    series: dict[str, tuple[float | None, ...]]
+    unit: str = "kWh"
+
+    @classmethod
+    def from_payload(cls, payload: Any) -> DailyHistory | None:
+        """Adapt a legacy-envelope dict into a typed daily-history record."""
+        if isinstance(payload, cls):
+            return payload
+        if not isinstance(payload, Mapping):
+            return None
+        try:
+            days = int(payload.get("days"))
+        except TypeError, ValueError:
+            return None
+        raw_dates = payload.get("dates")
+        if days < 1 or not isinstance(raw_dates, (list, tuple)) or not raw_dates:
+            return None
+        dates = tuple(str(date) for date in raw_dates)
+        raw_series = payload.get("series")
+        series: dict[str, tuple[float | None, ...]] = {}
+        if isinstance(raw_series, Mapping):
+            for item, values in raw_series.items():
+                if not isinstance(item, str) or not isinstance(values, (list, tuple)):
+                    continue
+                series[item] = tuple(
+                    value
+                    if isinstance(value, (int, float)) and not isinstance(value, bool)
+                    else None
+                    for value in values[: len(dates)]
+                )
+        if not series:
+            return None
+        unit = payload.get("unit")
+        return cls(
+            days=days,
+            dates=dates,
+            series=series,
+            unit=unit if isinstance(unit, str) else "kWh",
+        )
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the legacy-envelope representation."""
+        return {
+            "days": self.days,
+            "dates": list(self.dates),
+            "series": {item: list(values) for item, values in self.series.items()},
+            "unit": self.unit,
+        }
+
+    def values(self, item: str) -> tuple[float | None, ...]:
+        """Return the values of one statistics item, aligned with `dates`."""
+        return self.series.get(item, ())
+
+    def daily(self, item: str) -> dict[str, float | None]:
+        """Return a date-to-value mapping for one statistics item."""
+        values = self.values(item)
+        return {
+            date: values[index] if index < len(values) else None
+            for index, date in enumerate(self.dates)
+        }
+
+    def latest(self, item: str) -> float | None:
+        """Return the most recent non-missing value of one statistics item."""
+        return next(
+            (value for value in reversed(self.values(item)) if value is not None),
+            None,
+        )
+
+    def total(self, item: str) -> float | None:
+        """Return the sum of the available values of one statistics item."""
+        values = [value for value in self.values(item) if value is not None]
+        return sum(values) if values else None
+
+    def average(self, item: str) -> float | None:
+        """Return the mean of the available values of one statistics item."""
+        values = [value for value in self.values(item) if value is not None]
+        return sum(values) / len(values) if values else None
+
+
+@dataclass(frozen=True, slots=True)
 class SemsData:
     """Runtime SEMS data returned by the coordinator."""
 
@@ -221,6 +306,7 @@ class SemsData:
     homekit: HomeKitRecord | None = None
     currency: str | None = None
     ev_chargers: dict[str, EvChargerRecord] | None = None
+    daily_history: DailyHistory | None = None
     unavailable_inverter_sources: dict[str, set[str]] = field(default_factory=dict)
     unavailable_homekit_sources: set[str] = field(default_factory=set)
 
@@ -281,6 +367,13 @@ class SemsData:
         if isinstance(self.homekit, Mapping):
             object.__setattr__(
                 self, "homekit", HomeKitRecord.from_payload(self.homekit)
+            )
+
+        if self.daily_history is not None and not isinstance(
+            self.daily_history, DailyHistory
+        ):
+            object.__setattr__(
+                self, "daily_history", DailyHistory.from_payload(self.daily_history)
             )
 
         if self.ev_chargers is not None:

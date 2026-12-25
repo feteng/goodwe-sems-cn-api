@@ -26,6 +26,7 @@ from custom_components.sems.api.controls import (
 )
 from custom_components.sems.api.web_adapter import normalize_battery_rack
 from custom_components.sems.const import (
+    DEFAULT_HISTORY_DAYS,
     parse_float,
     redact_for_log,
     redact_sensitive_text,
@@ -3713,7 +3714,11 @@ class TestSemsApi:
 
         assert result is typed_data
         mock_web_data.assert_called_once_with(
-            "station123", True, 1, include_last_month=False
+            "station123",
+            True,
+            1,
+            include_last_month=False,
+            history_days=DEFAULT_HISTORY_DAYS,
         )
 
     @patch.object(SemsApi, "_make_api_call")
