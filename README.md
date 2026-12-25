@@ -15,6 +15,32 @@ inverter and charger controls use the SEMS+ Web API only. See the
 [architecture plan](./ARCHITECTURE_PLAN.md) for the data flow and
 [follow-up work](./TODO.md) for known coverage gaps.
 
+## China-region fork
+
+This is a fork of `TimSoethout/goodwe-sems-home-assistant` (12.0.0-beta.3) that
+adds a selectable **Account region** (`cn` by default, `global` available) to
+the setup form. Upstream hardcodes `isChinese: false, isLocal: false` in the
+`cross-login` payload and only accepts `*-gateway.semsportal.com` API bases,
+so CN accounts always fail with `Invalid authentication`.
+
+What changes when `cn` is selected:
+
+- `cross-login` sends `isChinese: true, isLocal: true` with Android-shaped
+  token headers (`semsPlusAndroid`, `zh-CN`).
+- The API base from the login response is validated against
+  `*-gateway.sems.com.cn` hosts (fallback: `hz-gateway.sems.com.cn/web/sems`).
+- Every plant call gets a fresh `X-Signature`, `traceid` and the CN headers.
+- Station discovery uses `/sems-plant/api/app/v2/stations/page`.
+- The unusable legacy `semsportal.com` login is skipped.
+
+All upstream entities (inverter, battery rack, HomeKit powerflow, EV charger,
+controls) are untouched, and `global` keeps the exact upstream behaviour.
+
+Install: add this directory as a **HACS custom repository** (Integration), or
+copy `custom_components/sems` into your HA config. Restart HA, then add
+`GoodWe SEMS API (CN/Global)` and choose the region matching your account.
+Requires Home Assistant 2026.11+ / Python 3.14.
+
 ![GitHub Repo stars](https://img.shields.io/github/stars/TimSoethout/goodwe-sems-home-assistant)
 [![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/TimSoethout/goodwe-sems-home-assistant/total)](https://tooomm.github.io/github-release-stats/?username=TimSoethout&repository=goodwe-sems-home-assistant)
 [![GitHub Downloads (all assets, latest release)](https://img.shields.io/github/downloads/TimSoethout/goodwe-sems-home-assistant/latest/total)](https://tooomm.github.io/github-release-stats/?username=TimSoethout&repository=goodwe-sems-home-assistant)

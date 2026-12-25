@@ -10,7 +10,14 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.core import HomeAssistant
 
-from .const import DOMAIN, account_key
+from .const import (
+    CONF_REGION,
+    DEFAULT_REGION,
+    DOMAIN,
+    REGION_CN,
+    REGION_GLOBAL,
+    account_key,
+)
 from .sems_api import SemsApi
 
 if TYPE_CHECKING:
@@ -72,6 +79,11 @@ def _acquire_shared_api(hass: HomeAssistant, entry: ConfigEntry) -> _SharedApi:
                 entry.data[CONF_USERNAME],
                 entry.data[CONF_PASSWORD],
                 use_async_transport=True,
+                region=(
+                    entry.data[CONF_REGION]
+                    if entry.data.get(CONF_REGION) in (REGION_CN, REGION_GLOBAL)
+                    else DEFAULT_REGION
+                ),
             ),
             entry_ids=set(),
         )

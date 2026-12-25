@@ -147,6 +147,35 @@ _NewSEMSPlusWebLoginHeaders = {
 
 
 _NewLoginFallbackApi = "https://eu-gateway.semsportal.com/web/sems"
+
+# --- CN (China region) SEMS+ profile -------------------------------------
+# A CN account must log in with isChinese/isLocal=true and an Android-shaped
+# token header. cross-login then returns a `data.api` pointing at a
+# `*-gateway.sems.com.cn` host instead of `*-gateway.semsportal.com`.
+_CNLoginFallbackApi = "https://hz-gateway.sems.com.cn/web/sems"
+_CNLoginToken = {
+    "uid": "",
+    "timestamp": 0,
+    "token": "",
+    "client": "semsPlusAndroid",
+    "version": "2.5.2",
+    "language": "zh-CN",
+}
+_CNLoginHeaders = {
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "en-US,en;q=0.9,zh-CN;q=0.8",
+    "User-Agent": "okhttp/4.9.3",
+    "currentlang": "zh-CN",
+    "neutral": "0",
+    "appversion": "2.5.3",
+    "Token": json.dumps(_CNLoginToken, separators=(",", ":")),
+}
+_CNStationListPath = "/sems-plant/api/app/v2/stations/page"
+_SemsCnGatewayHostPattern = re.compile(
+    r"(?P<region>[a-z0-9]+(?:-[a-z0-9]+)*)-gateway\.sems\.com\.cn"
+)
+
 _SemsGatewayHostPattern = re.compile(
     r"(?P<region>[a-z0-9]+(?:-[a-z0-9]+)*)-gateway\.semsportal\.com"
 )
@@ -555,11 +584,14 @@ class SemsApi:
         username: str,
         password: str,
         use_async_transport: bool = False,
+        region: str = "global",
     ) -> None:
         """Init dummy hub."""
         self._hass = hass
         self._username = username
         self._password = password
+        self._region = region
+        self._cn_region = region == "cn"
         self._token: dict[str, Any] | None = None
         self._new_token: dict[str, Any] | None = None
         self._web_token: dict[str, Any] | None = None  # Used for SEMS+ web APIs
@@ -945,8 +977,36 @@ class SemsApi:
 
         return None
 
+    def _validated_cn_api_base(self, api_base: str) -> str | None:
+        """Validate a CN SEMS+ gateway URL returned by cross-login.
+
+        CN gateways use `*-gateway.sems.com.cn` hosts and may or may not
+        include a `/web/sems` prefix, so keep the returned path but never
+        allow arbitrary hosts (the API base comes from a network response).
+        """
+        try:
+            parsed = urlsplit(api_base)
+            port = parsed.port
+        except ValueError:
+            return None
+        if (
+            parsed.scheme != "https"
+            or parsed.username is not None
+            or parsed.password is not None
+            or port is not None
+            or parsed.query
+            or parsed.fragment
+            or parsed.hostname is None
+        ):
+            return None
+        if _SemsCnGatewayHostPattern.fullmatch(parsed.hostname) is None:
+            return None
+        return f"https://{parsed.hostname}{parsed.path.rstrip('/')}"
+
     def _validated_api_base(self, api_base: str) -> str | None:
         """Rebuild a validated SEMS API base from fixed URL components."""
+        if self._cn_region:
+            return self._validated_cn_api_base(api_base)
         region = self._extract_gateway_region(api_base)
         if region is None:
             return None
@@ -1073,7 +1133,21 @@ class SemsApi:
             "token": json.dumps(token_data),
         }
 
-        if token_data.get("client") == "semsPlusWeb":
+        if self._cn_region:
+            # Every SEMS+ plant call needs a fresh anti-replay signature and
+            # the Android-shaped headers the CN gateway expects.
+            headers.update(
+                {
+                    "Accept": "application/json, text/plain, */*",
+                    "User-Agent": "okhttp/4.9.3",
+                    "currentlang": "zh-CN",
+                    "neutral": "0",
+                    "appversion": "2.5.3",
+                    "traceid": f"{time.time_ns():x}{threading.get_ident():x}",
+                    "X-Signature": self._generate_signature(token_data),
+                }
+            )
+        elif token_data.get("client") == "semsPlusWeb":
             headers["X-Signature"] = self._generate_signature(token_data)
 
         return headers
@@ -1088,7 +1162,11 @@ class SemsApi:
 
     def _get_login_mode_order(self) -> list[TokenType]:
         """Return login modes in preferred order."""
-        login_modes: list[TokenType] = ["new", "legacy", "web"]
+        # The legacy semsportal.com endpoint does not know CN accounts; skip
+        # it so a CN login never accumulates credential-rejection strikes.
+        login_modes: list[TokenType] = (
+            ["web", "new"] if self._cn_region else ["new", "legacy", "web"]
+        )
         if self._preferred_login_mode in login_modes:
             login_modes.remove(self._preferred_login_mode)
             login_modes.insert(0, self._preferred_login_mode)
@@ -1248,11 +1326,17 @@ class SemsApi:
             "account": userName,
             "pwd": self._hash_password_for_new_login(password),
             "agreement": 1,
-            "isChinese": False,
-            "isLocal": False,
+            "isChinese": self._cn_region,
+            "isLocal": self._cn_region,
         }
         headers = _NewLoginHeaders
-        if is_web:
+        if self._cn_region:
+            headers = {
+                **_CNLoginHeaders,
+                "X-Signature": self._generate_signature({}),
+                "traceid": f"{time.time_ns():x}{threading.get_ident():x}",
+            }
+        elif is_web:
             headers = {
                 **_NewSEMSPlusWebLoginHeaders,
                 "X-Signature": self._generate_signature({}),
@@ -1270,7 +1354,7 @@ class SemsApi:
             json_response,
             login_mode,
             operation_name,
-            _NewLoginFallbackApi,
+            _CNLoginFallbackApi if self._cn_region else _NewLoginFallbackApi,
         )
 
     def getLoginToken(self, userName: str, password: str) -> dict[str, Any] | None:
@@ -1424,7 +1508,9 @@ class SemsApi:
         stations_returned = 0
         while True:
             result = self._make_api_call(
-                _WEB_STATION_LIST_ENDPOINT.url_part,
+                _CNStationListPath
+                if self._cn_region
+                else _WEB_STATION_LIST_ENDPOINT.url_part,
                 data=json.dumps({"current": current, "size": 100}),
                 renewToken=renewToken,
                 maxTokenRetries=maxTokenRetries,

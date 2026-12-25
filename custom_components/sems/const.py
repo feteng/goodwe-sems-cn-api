@@ -16,6 +16,13 @@ PLATFORMS = ["number", "select", "sensor", "switch"]
 
 CONF_STATION_ID = "powerstation_id"
 
+# Account region. GoodWe uses separate SEMS+ gateways for CN and global
+# accounts; the cross-login payload and the returned API base differ.
+CONF_REGION = "region"
+REGION_CN = "cn"
+REGION_GLOBAL = "global"
+DEFAULT_REGION = REGION_CN
+
 DEFAULT_SCAN_INTERVAL = 60  # seconds
 # SEMS+ reports station data with a one-minute resolution (see `refreshTime`
 # in api_examples/station_flow.json), so polling faster only repeats data while

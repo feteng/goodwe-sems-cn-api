@@ -18,11 +18,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
 from .const import (
+    CONF_REGION,
     CONF_STATION_ID,
+    DEFAULT_REGION,
     DEFAULT_SCAN_INTERVAL,
     DOMAIN,
     MAX_SCAN_INTERVAL,
     MIN_SCAN_INTERVAL,
+    REGION_CN,
+    REGION_GLOBAL,
     account_key,
     redact_for_log,
     redact_value,
@@ -40,6 +44,9 @@ STEP_USER_DATA_SCHEMA = probatio.Schema(
     {
         probatio.Required(CONF_USERNAME): str,
         probatio.Required(CONF_PASSWORD): str,
+        probatio.Optional(CONF_REGION, default=DEFAULT_REGION): probatio.In(
+            [REGION_CN, REGION_GLOBAL]
+        ),
         probatio.Optional(
             CONF_SCAN_INTERVAL, description={"suggested_value": DEFAULT_SCAN_INTERVAL}
         ): SCAN_INTERVAL_VALIDATOR,
@@ -68,17 +75,25 @@ def _normalize_station_ids(raw: Any) -> list[str]:
     return []
 
 
+def _region_from_data(data: Mapping[str, Any]) -> str:
+    """Return the account region stored on a config entry or form."""
+    region = data.get(CONF_REGION, DEFAULT_REGION)
+    return region if region in (REGION_CN, REGION_GLOBAL) else DEFAULT_REGION
+
+
 async def validate_credentials(hass: HomeAssistant, data: dict[str, Any]) -> SemsApi:
     """Validate credentials and return an authenticated API client."""
     _LOGGER.debug(
-        "SEMS - Validating credentials for user: %s",
+        "SEMS - Validating credentials for user: %s (region=%s)",
         redact_value(data.get(CONF_USERNAME, "")),
+        _region_from_data(data),
     )
     api = SemsApi(
         hass,
         data[CONF_USERNAME],
         data[CONF_PASSWORD],
         use_async_transport=True,
+        region=_region_from_data(data),
     )
     try:
         authenticated = await hass.async_add_executor_job(api.test_authentication)
@@ -203,7 +218,12 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             api: SemsApi | None = None
             try:
                 api = await validate_credentials(
-                    self.hass, {CONF_USERNAME: username, CONF_PASSWORD: password}
+                    self.hass,
+                    {
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
+                        CONF_REGION: _region_from_data(reauth_entry.data),
+                    },
                 )
             except InvalidAuth:
                 errors["base"] = "invalid_auth"
@@ -244,14 +264,18 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         )
 
     async def _async_validate_reconfigure(
-        self, username: str, password: str
+        self, username: str, password: str, region: str = DEFAULT_REGION
     ) -> tuple[list[str] | None, dict[str, str], dict[str, str]]:
         """Validate reconfigure credentials and discover available stations."""
         api: SemsApi | None = None
         try:
             api = await validate_credentials(
                 self.hass,
-                {CONF_USERNAME: username, CONF_PASSWORD: password},
+                {
+                    CONF_USERNAME: username,
+                    CONF_PASSWORD: password,
+                    CONF_REGION: region,
+                },
             )
             raw_ids = await self.hass.async_add_executor_job(api.getPowerStationIds)
             return _normalize_station_ids(raw_ids), {}, {}
@@ -287,7 +311,7 @@ class ConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             password = user_input[CONF_PASSWORD]
             station_id = str(user_input[CONF_STATION_ID]).strip()
             station_ids, errors, placeholders = await self._async_validate_reconfigure(
-                username, password
+                username, password, _region_from_data(reconfigure_entry.data)
             )
 
             if station_ids is not None:
